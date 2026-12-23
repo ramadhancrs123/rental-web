@@ -47,13 +47,15 @@ type BookingCartLine = {
   reference: { barang_id: string | null; varian_barang_id: string | null; paket_sewa_id: string | null }
 }
 
+type ProductRentalOption = CatalogRentalOption & { imageUrl: string | null }
+
 type ProductGroup = {
   id: string
   name: string
   category: string
   description: string | null
   imageUrl: string | null
-  rental: CatalogRentalOption[]
+  rental: ProductRentalOption[]
   sale: CatalogSaleOption[]
 }
 
@@ -87,7 +89,7 @@ function addDays(value: string, amount: number) {
   return date.toISOString().slice(0, 10)
 }
 
-function variantOption(item: CatalogItem, variant: CatalogItem["variants"][number]): CatalogRentalOption {
+function variantOption(item: CatalogItem, variant: CatalogItem["variants"][number]): ProductRentalOption {
   return {
     key: "variant:" + variant.varian_barang_id,
     kind: "variant",
@@ -104,6 +106,7 @@ function variantOption(item: CatalogItem, variant: CatalogItem["variants"][numbe
     priceDurationUnit: variant.priceDurationUnit,
     currency_code: variant.currency_code,
     inventory_mode: variant.inventory_mode,
+    imageUrl: variant.imageUrl ?? item.imageUrl,
   }
 }
 
@@ -116,7 +119,10 @@ function groupCatalog(catalog: Catalog): ProductGroup[] {
       category: item.kategori_nama,
       description: item.ringkasan_publik ?? item.deskripsi,
       imageUrl: item.imageUrl,
-      rental: [...(item.directRentalOption ? [item.directRentalOption] : []), ...item.variants.map((variant) => variantOption(item, variant))],
+      rental: [
+        ...(item.directRentalOption ? [{ ...item.directRentalOption, imageUrl: item.imageUrl }] : []),
+        ...item.variants.map((variant) => variantOption(item, variant)),
+      ],
       sale: [],
     })
   }
@@ -274,6 +280,9 @@ export default function BookingCatalogExperience({
   const [category, setCategory] = useState("Semua kategori")
   const [query, setQuery] = useState("")
   const [selected, setSelected] = useState<Selection | null>(null)
+  const [selectedPackage, setSelectedPackage] = useState<CatalogPackage | null>(null)
+  const [packageQuantityDraft, setPackageQuantityDraft] = useState(1)
+  const [previewImage, setPreviewImage] = useState<{ src: string; alt: string } | null>(null)
   const [draftQuantities, setDraftQuantities] = useState<Record<string, number>>({})
   const [cart, setCart] = useState<BookingCartLine[]>([])
   const [cartOpen, setCartOpen] = useState(false)
@@ -334,6 +343,17 @@ export default function BookingCatalogExperience({
     }
   }, [cart, ready])
 
+  useEffect(() => {
+    if (!previewImage && !selectedPackage) return
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return
+      if (previewImage) setPreviewImage(null)
+      else setSelectedPackage(null)
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [previewImage, selectedPackage])
+
   const visible = useMemo(() => {
     const term = query.trim().toLocaleLowerCase("id-ID")
     return groups.filter((group) =>
@@ -377,28 +397,45 @@ export default function BookingCatalogExperience({
     window.setTimeout(() => setNotice(""), 2200)
   }
 
-  function addPackageToCart(item: CatalogPackage) {
+  function openPackageDialog(item: CatalogPackage) {
     if (!item.canBook || item.price === null) return
-
     const id = "rental:package:" + item.paket_sewa_id
     const existing = cart.find((line) => line.id === id)
-    if (existing) {
-      if (existing.quantity >= MAX_QUANTITY) {
-        notify("Jumlah paket maksimal " + MAX_QUANTITY + " paket.")
-        return
+    setPackageQuantityDraft(existing?.quantity ?? 1)
+    setSelectedPackage(item)
+    setError("")
+  }
+
+  function commitPackageSelection() {
+    if (!selectedPackage) return
+
+    const item = selectedPackage
+    const id = "rental:package:" + item.paket_sewa_id
+    const existing = cart.some((line) => line.id === id)
+
+    if (packageQuantityDraft <= 0) {
+      if (existing) {
+        setCart((current) => current.filter((line) => line.id !== id))
+        notify(item.nama + " dihapus dari keranjang.")
       }
-      setCart(cart.map((line) => line.id === id
-        ? { ...line, quantity: line.quantity + 1 }
-        : line))
-    } else {
-      if (cart.length >= MAX_LINES) {
-        notify("Maksimal " + MAX_LINES + " jenis barang dalam satu booking.")
-        return
-      }
-      setCart([...cart, fromPackage(item, 1)])
+      setSelectedPackage(null)
+      return
     }
 
-    notify(item.nama + " ditambahkan ke keranjang.")
+    if (!existing && cart.length >= MAX_LINES) {
+      setError("Maksimal 10 jenis barang dalam satu booking.")
+      return
+    }
+
+    setCart((current) => {
+      const lineExists = current.some((line) => line.id === id)
+      return lineExists
+        ? current.map((line) => line.id === id ? { ...line, quantity: packageQuantityDraft } : line)
+        : [...current, fromPackage(item, packageQuantityDraft)]
+    })
+    notify(existing ? item.nama + " diperbarui." : item.nama + " ditambahkan ke keranjang.")
+    setSelectedPackage(null)
+    setError("")
   }
 
   function openProduct(group: ProductGroup) {
@@ -425,13 +462,13 @@ export default function BookingCatalogExperience({
       const id = lineId("rental", option.key)
       replacedIds.add(id)
       const quantity = draftQuantities[id] ?? 0
-      if (quantity > 0) replacement.push(fromRental(option, quantity, group.imageUrl))
+      if (quantity > 0) replacement.push(fromRental(option, quantity, option.imageUrl ?? group.imageUrl))
     }
     for (const option of group.sale) {
       const id = lineId("sale", option.key)
       replacedIds.add(id)
       const quantity = draftQuantities[id] ?? 0
-      if (quantity > 0) replacement.push(fromSale(option, quantity, group.imageUrl))
+      if (quantity > 0) replacement.push(fromSale(option, quantity, option.imageUrl ?? group.imageUrl))
     }
 
     const next = [...cart.filter((line) => !replacedIds.has(line.id)), ...replacement]
@@ -617,6 +654,13 @@ export default function BookingCatalogExperience({
     }
   }
 
+  const selectedPackageInCart = selectedPackage
+    ? cart.find((line) => line.id === "rental:package:" + selectedPackage.paket_sewa_id)
+    : undefined
+  const selectedPackageSubtotal = selectedPackage?.price !== null && selectedPackage?.price !== undefined
+    ? selectedPackage.price * packageQuantityDraft
+    : 0
+
   const draftTotal = selected
     ? [
         ...selected.group.rental.map((option) => option.price * (draftQuantities[lineId("rental", option.key)] ?? 0)),
@@ -646,7 +690,7 @@ export default function BookingCatalogExperience({
         </div>
       </section>
 
-      <section className="sticky top-20 z-30 border-b border-border/70 bg-background/95 px-4 py-2 backdrop-blur-xl sm:px-6 lg:px-8">
+      <section className="relative border-b border-border/70 bg-background px-4 py-3 sm:px-6 lg:px-8">
         <div className="mx-auto flex max-w-7xl flex-col gap-2 md:flex-row md:items-center">
           <div className="flex min-w-0 items-center gap-2">
             <div className="inline-flex shrink-0 gap-0.5 rounded-xl bg-muted p-1" aria-label="Jenis katalog">
@@ -710,9 +754,9 @@ export default function BookingCatalogExperience({
                   : 0
                 return (
                   <article key={item.paket_sewa_id} className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border/70 bg-card shadow-sm transition hover:border-primary/30 hover:shadow-md">
-                    <div className="product-art relative aspect-[2.45/1] w-full overflow-hidden bg-muted/30">
+                    <div className="product-art relative aspect-[16/10] w-full overflow-hidden bg-muted/30">
                       {item.imageUrl ? (
-                        <Image src={item.imageUrl} alt={item.nama} fill unoptimized sizes="(max-width: 640px) 100vw, (max-width: 1279px) 50vw, 33vw" className="object-contain p-1.5" />
+                        <Image src={item.imageUrl} alt={item.nama} fill unoptimized sizes="(max-width: 640px) 100vw, (max-width: 1279px) 50vw, 33vw" className="object-contain p-2.5 sm:p-3" />
                       ) : (
                         <div className="grid h-full place-items-center">
                           <PackageCheck className="size-12 text-primary/45" strokeWidth={1.1} />
@@ -722,8 +766,10 @@ export default function BookingCatalogExperience({
                     </div>
 
                     <div className="flex flex-1 flex-col p-3.5 sm:p-4">
-                      <h3 className="text-sm font-semibold leading-5 sm:text-base">{item.nama}</h3>
-                      {item.deskripsi ? <p className="mt-1.5 line-clamp-2 min-h-9 text-[11px] leading-4.5 text-muted-foreground">{item.deskripsi}</p> : null}
+                      <h3 className="line-clamp-2 min-h-10 text-sm font-semibold leading-5 sm:text-base">{item.nama}</h3>
+                      <p className="mt-1.5 min-h-9 line-clamp-2 text-[11px] leading-4.5 text-muted-foreground">
+                        {item.deskripsi || "Paket perlengkapan pilihan Akasha Outdoor."}
+                      </p>
 
                       <div className="mt-3 flex flex-wrap items-end justify-between gap-2">
                         <div className="min-w-0">
@@ -737,40 +783,18 @@ export default function BookingCatalogExperience({
                             <p className="mt-0.5 text-[10px] text-muted-foreground">Per {formatRentalPeriod(item.priceDurationValue, item.priceDurationUnit)}</p>
                           ) : null}
                         </div>
-                        {saving > 0 ? <span className="rounded-lg bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">Hemat {formatRupiah(saving)}</span> : null}
+                        {saving > 0 ? <span className="rounded-lg bg-primary/10 px-2 py-1 text-[10px] font-semibold text-primary">Hemat {formatRupiah(saving)}</span> : null}
                       </div>
 
                       <button
                         type="button"
                         disabled={!item.canBook || item.price === null}
-                        onClick={() => addPackageToCart(item)}
-                        className="mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
+                        onClick={() => openPackageDialog(item)}
+                        className="mt-auto pt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Plus className="size-4" />
-                        {selectedQuantity > 0 ? "Tambah lagi · " + selectedQuantity + " di keranjang" : "Tambah Paket"}
+                        {selectedQuantity > 0 ? "Atur paket · " + selectedQuantity + " di keranjang" : "Tambah Paket"}
                       </button>
-
-                      <details className="group mt-3 border-t border-border/70 pt-2.5">
-                        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-[11px] font-semibold text-muted-foreground transition hover:text-foreground [&::-webkit-details-marker]:hidden">
-                          <span>Lihat isi paket ({item.components.length} barang)</span>
-                          <ChevronRight className="size-4 shrink-0 transition-transform duration-200 group-open:rotate-90" />
-                        </summary>
-                        <div className="mt-2.5 space-y-2 rounded-xl bg-muted/40 p-3">
-                          {item.components.length > 0 ? item.components.map((component, index) => (
-                            <div key={item.paket_sewa_id + ":" + index} className="flex items-start justify-between gap-3 text-xs">
-                              <div className="min-w-0">
-                                <p className="font-medium text-foreground">
-                                  {component.name}{component.variantName ? " · " + component.variantName : ""}
-                                </p>
-                                {component.note ? <p className="mt-0.5 text-[10px] leading-4 text-muted-foreground">{component.note}</p> : null}
-                              </div>
-                              <span className="shrink-0 font-semibold tabular-nums text-muted-foreground">× {component.quantity}</span>
-                            </div>
-                          )) : (
-                            <p className="text-[10px] leading-4 text-muted-foreground">Rincian komponen paket belum tersedia.</p>
-                          )}
-                        </div>
-                      </details>
                     </div>
                   </article>
                 )
@@ -833,6 +857,122 @@ export default function BookingCatalogExperience({
         </div>
       ) : null}
 
+      {selectedPackage ? (
+        <Overlay
+          onClose={() => setSelectedPackage(null)}
+          labelledBy="package-dialog-title"
+          className="max-w-2xl rounded-t-[1.5rem] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold tracking-[0.15em] text-primary uppercase">Rincian paket</p>
+              <h2 id="package-dialog-title" className="mt-1 text-lg font-semibold tracking-tight sm:text-xl">{selectedPackage.nama}</h2>
+            </div>
+            <button type="button" onClick={() => setSelectedPackage(null)} aria-label="Tutup rincian paket" className="grid size-9 shrink-0 place-items-center rounded-full border border-border text-muted-foreground hover:bg-muted">
+              <X className="size-4" />
+            </button>
+          </div>
+
+          <div className="mt-4 flex gap-3 rounded-2xl border border-border/70 bg-muted/20 p-3 sm:gap-4 sm:p-4">
+            <div className="product-art relative h-28 w-28 shrink-0 overflow-hidden rounded-xl bg-muted/45 sm:h-32 sm:w-36">
+              {selectedPackage.imageUrl ? (
+                <Image src={selectedPackage.imageUrl} alt={selectedPackage.nama} fill unoptimized sizes="144px" className="object-contain p-2" />
+              ) : (
+                <div className="grid h-full place-items-center"><PackageCheck className="size-9 text-primary/45" /></div>
+              )}
+            </div>
+            <div className="min-w-0 flex-1 self-center">
+              {selectedPackage.deskripsi ? <p className="line-clamp-3 text-xs leading-5 text-muted-foreground">{selectedPackage.deskripsi}</p> : null}
+              <div className="mt-2">
+                {selectedPackage.normalPrice !== null && selectedPackage.price !== null && selectedPackage.normalPrice > selectedPackage.price ? (
+                  <p className="text-[10px] text-muted-foreground line-through">{formatRupiah(selectedPackage.normalPrice)}</p>
+                ) : null}
+                <p className="text-lg font-bold tracking-tight text-primary">{formatRupiah(selectedPackage.price ?? 0)}</p>
+                {selectedPackage.priceDurationValue && selectedPackage.priceDurationUnit ? (
+                  <p className="mt-0.5 text-[10px] text-muted-foreground">Per {formatRentalPeriod(selectedPackage.priceDurationValue, selectedPackage.priceDurationUnit)}</p>
+                ) : null}
+                {selectedPackage.discountPercent > 0 ? (
+                  <span className="mt-1 inline-flex rounded-md bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">Hemat {selectedPackage.discountPercent}%</span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-5">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <h3 className="text-xs font-bold">Isi paket</h3>
+              <span className="text-[10px] text-muted-foreground">{selectedPackage.components.length} barang</span>
+            </div>
+            <div className="max-h-[34dvh] space-y-2 overflow-y-auto pr-0.5">
+              {selectedPackage.components.length > 0 ? selectedPackage.components.map((component, index) => {
+                const componentLabel = component.name + (component.variantName ? " · " + component.variantName : "")
+                return (
+                  <div key={selectedPackage.paket_sewa_id + ":" + index} className="flex items-center gap-2.5 rounded-xl border border-border/70 p-2.5 sm:gap-3 sm:p-3">
+                    {component.imageUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewImage({ src: component.imageUrl as string, alt: componentLabel })}
+                        aria-label={"Lihat foto " + componentLabel}
+                        aria-haspopup="dialog"
+                        className="relative grid size-12 shrink-0 place-items-center overflow-hidden rounded-lg border border-border/70 bg-muted/35 sm:size-14"
+                      >
+                        <Image src={component.imageUrl} alt="" fill unoptimized sizes="56px" className="object-contain p-1" />
+                        <span className="absolute right-0.5 bottom-0.5 grid size-4 place-items-center rounded-full bg-card/90 text-muted-foreground shadow-sm"><Search className="size-2.5" /></span>
+                      </button>
+                    ) : (
+                      <div className="grid size-12 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary/60 sm:size-14"><Package className="size-5" /></div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold leading-4 [overflow-wrap:anywhere]">{componentLabel}</p>
+                      {component.note ? <p className="mt-1 text-[10px] leading-4 text-muted-foreground">{component.note}</p> : null}
+                    </div>
+                    <span className="shrink-0 rounded-lg bg-muted px-2 py-1 text-[10px] font-semibold tabular-nums text-muted-foreground">× {component.quantity}</span>
+                  </div>
+                )
+              }) : (
+                <div className="rounded-xl border border-dashed border-border p-5 text-center text-xs text-muted-foreground">Rincian komponen paket belum tersedia.</div>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-5 rounded-2xl border border-primary/15 bg-primary/[0.045] p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-semibold">Jumlah paket</p>
+                <p className="mt-0.5 text-[10px] text-muted-foreground">Maksimal {MAX_QUANTITY} paket</p>
+              </div>
+              <QuantityControl
+                value={packageQuantityDraft}
+                onChange={setPackageQuantityDraft}
+                label={selectedPackage.nama}
+              />
+            </div>
+            <div className="mt-3 flex items-center justify-between border-t border-border/70 pt-3 text-xs">
+              <span className="text-muted-foreground">Subtotal paket</span>
+              <strong className="text-base text-primary">{formatRupiah(selectedPackageSubtotal)}</strong>
+            </div>
+          </div>
+          {error ? <p role="alert" className="mt-3 text-xs text-destructive">{error}</p> : null}
+          <div className="mt-4 flex gap-2">
+            {selectedPackageInCart && packageQuantityDraft === 0 ? (
+              <button type="button" onClick={commitPackageSelection} className="inline-flex h-11 flex-1 items-center justify-center rounded-full border border-destructive/30 px-4 text-xs font-semibold text-destructive">
+                Hapus dari keranjang
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={commitPackageSelection}
+                disabled={packageQuantityDraft === 0}
+                className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Check className="size-4" />
+                {selectedPackageInCart ? "Perbarui keranjang" : "Tambah ke keranjang"}
+              </button>
+            )}
+          </div>
+        </Overlay>
+      ) : null}
+
       {selected ? (
         <Overlay onClose={() => setSelected(null)} labelledBy="product-dialog-title" className="max-w-xl rounded-t-[1.5rem] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6">
           <div className="flex items-start justify-between gap-4">
@@ -847,13 +987,26 @@ export default function BookingCatalogExperience({
                 const itemLabel = option.varian_nama
                   ? option.barang_nama + " · " + option.varian_nama
                   : option.barang_nama
+                const imageUrl = option.imageUrl ?? selected.group.imageUrl
                 return (
-                  <div key={id} className="rounded-xl border border-border/70 p-3 sm:p-3.5">
-                    <p className="whitespace-normal break-words text-sm font-semibold leading-5 [overflow-wrap:anywhere]" title={itemLabel}>
-                      {itemLabel}
-                    </p>
-                    <div className="mt-2 flex items-end justify-between gap-2.5 sm:gap-3">
-                      <div className="min-w-0 flex-1">
+                  <div key={id} className="flex items-center gap-2.5 rounded-xl border border-border/70 p-2.5 sm:gap-3 sm:p-3">
+                    {imageUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewImage({ src: imageUrl, alt: itemLabel })}
+                        aria-label={"Lihat foto " + itemLabel}
+                        aria-haspopup="dialog"
+                        className="group relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-lg border border-border/70 bg-muted/35 sm:size-12"
+                      >
+                        <Image src={imageUrl} alt="" fill unoptimized sizes="48px" className="object-contain p-1" />
+                        <span className="absolute right-0.5 bottom-0.5 grid size-4 place-items-center rounded-full bg-card/90 text-muted-foreground shadow-sm"><Search className="size-2.5" /></span>
+                      </button>
+                    ) : (
+                      <div className="grid size-11 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary/65 sm:size-12"><Tent className="size-5" /></div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="whitespace-normal break-words text-xs font-semibold leading-4 [overflow-wrap:anywhere]" title={itemLabel}>{itemLabel}</p>
+                      <div className="mt-1">
                         <Price
                           price={option.price}
                           normal={option.normalPrice}
@@ -861,16 +1014,13 @@ export default function BookingCatalogExperience({
                           duration={formatRentalPeriod(option.priceDurationValue, option.priceDurationUnit) ?? "sewa"}
                           align="left"
                         />
-                        <p className="mt-0.5 text-[10px] leading-4 text-muted-foreground">
-                          Durasi booking: {stayLabel ?? "Pilih jadwal"}
-                        </p>
                       </div>
-                      <QuantityControl
-                        value={draftQuantities[id] ?? 0}
-                        onChange={(value) => setDraftQuantities((current) => ({ ...current, [id]: value }))}
-                        label={itemLabel}
-                      />
                     </div>
+                    <QuantityControl
+                      value={draftQuantities[id] ?? 0}
+                      onChange={(value) => setDraftQuantities((current) => ({ ...current, [id]: value }))}
+                      label={itemLabel}
+                    />
                   </div>
                 )
               })}</div></div> : null}
@@ -879,13 +1029,26 @@ export default function BookingCatalogExperience({
                 const itemLabel = option.varian_nama
                   ? option.barang_nama + " · " + option.varian_nama
                   : option.barang_nama
+                const imageUrl = option.imageUrl ?? selected.group.imageUrl
                 return (
-                  <div key={id} className="rounded-xl border border-border/70 p-3 sm:p-3.5">
-                    <p className="whitespace-normal break-words text-sm font-semibold leading-5 [overflow-wrap:anywhere]" title={itemLabel}>
-                      {itemLabel}
-                    </p>
-                    <div className="mt-2 flex items-end justify-between gap-2.5 sm:gap-3">
-                      <div className="min-w-0 flex-1">
+                  <div key={id} className="flex items-center gap-2.5 rounded-xl border border-border/70 p-2.5 sm:gap-3 sm:p-3">
+                    {imageUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewImage({ src: imageUrl, alt: itemLabel })}
+                        aria-label={"Lihat foto " + itemLabel}
+                        aria-haspopup="dialog"
+                        className="group relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-lg border border-border/70 bg-muted/35 sm:size-12"
+                      >
+                        <Image src={imageUrl} alt="" fill unoptimized sizes="48px" className="object-contain p-1" />
+                        <span className="absolute right-0.5 bottom-0.5 grid size-4 place-items-center rounded-full bg-card/90 text-muted-foreground shadow-sm"><Search className="size-2.5" /></span>
+                      </button>
+                    ) : (
+                      <div className="grid size-11 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary/65 sm:size-12"><ShoppingBag className="size-5" /></div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="whitespace-normal break-words text-xs font-semibold leading-4 [overflow-wrap:anywhere]" title={itemLabel}>{itemLabel}</p>
+                      <div className="mt-1">
                         <Price
                           price={option.price}
                           normal={option.normalPrice}
@@ -894,12 +1057,12 @@ export default function BookingCatalogExperience({
                         />
                         <p className="mt-0.5 text-[10px] leading-4 text-muted-foreground">Harga satuan</p>
                       </div>
-                      <QuantityControl
-                        value={draftQuantities[id] ?? 0}
-                        onChange={(value) => setDraftQuantities((current) => ({ ...current, [id]: value }))}
-                        label={itemLabel}
-                      />
                     </div>
+                    <QuantityControl
+                      value={draftQuantities[id] ?? 0}
+                      onChange={(value) => setDraftQuantities((current) => ({ ...current, [id]: value }))}
+                      label={itemLabel}
+                    />
                   </div>
                 )
               })}</div></div> : null}
@@ -909,6 +1072,25 @@ export default function BookingCatalogExperience({
           {error ? <p role="alert" className="mt-3 text-xs text-destructive">{error}</p> : null}
           <button type="button" onClick={commitSelection} className="mt-4 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground"><Check className="size-4" /> Konfirmasi pilihan barang</button>
         </Overlay>
+      ) : null}
+
+      {previewImage ? (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-sm sm:p-6"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewImage(null) }}
+        >
+          <section role="dialog" aria-modal="true" aria-labelledby="variant-image-dialog-title" className="relative flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-card p-2.5 shadow-2xl sm:p-3">
+            <h2 id="variant-image-dialog-title" className="sr-only">Foto {previewImage.alt}</h2>
+            <div className="flex justify-end pb-2">
+              <button type="button" onClick={() => setPreviewImage(null)} aria-label="Tutup foto" className="grid size-9 place-items-center rounded-full border border-border text-muted-foreground transition hover:bg-muted">
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="relative h-[min(76dvh,720px)] w-full">
+              <Image src={previewImage.src} alt={previewImage.alt} fill unoptimized sizes="100vw" className="object-contain" />
+            </div>
+          </section>
+        </div>
       ) : null}
 
       {cartOpen ? (

@@ -50,6 +50,18 @@ function slug(value: string | null): string | null {
 }
 
 const MAX_PUBLIC_ROUTE_POINTS = 100_000;
+const PUBLIC_REGENCY = "Garut";
+
+function isGarutRegency(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const normalized = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .trim().toLowerCase().replace(/^kabupaten\s+/, "");
+  return normalized === "garut";
+}
+
+function isRouteReviewApproved(value: unknown): boolean {
+  return value === "approved";
+}
 
 function normalizedPlace(value: string | null): string | null {
   if (!value) return null;
@@ -223,6 +235,7 @@ Deno.serve(async (request: Request) => {
       let query = supabase.from("v_public_hiking_mountains")
         .select("mountain_id,slug,name,province,regency,latitude,longitude,elevation_m,volcanic_status", { count: "exact" })
         .not("latitude", "is", null).not("longitude", "is", null)
+        .eq("regency", PUBLIC_REGENCY)
         .order("name", { ascending: true });
       if (q) query = query.ilike("name", "%" + q + "%");
       const province = normalizedPlace(url.searchParams.get("province"));
@@ -242,7 +255,8 @@ Deno.serve(async (request: Request) => {
     }
 
     if (resource === "mountains") {
-      let query = supabase.from("v_public_hiking_mountains").select("*", { count: "exact" }).order("name", { ascending: true });
+      let query = supabase.from("v_public_hiking_mountains").select("*", { count: "exact" })
+        .eq("regency", PUBLIC_REGENCY).order("name", { ascending: true });
       if (q) query = query.ilike("name", `%${q}%`);
       const province = normalizedPlace(url.searchParams.get("province"));
       if (province) query = query.ilike("province", "%" + province + "%");
@@ -268,7 +282,8 @@ Deno.serve(async (request: Request) => {
     }
 
     if (resource === "trails") {
-      let query = supabase.from("v_public_hiking_trails").select("*", { count: "exact" }).order("mountain_name").order("name");
+      let query = supabase.from("v_public_hiking_trails").select("*", { count: "exact" })
+        .eq("regency", PUBLIC_REGENCY).order("mountain_name").order("name");
       if (q) query = query.ilike("name", `%${q}%`);
       if (mountainSlug) query = query.eq("mountain_slug", mountainSlug);
       if (trailSlug) query = query.eq("slug", trailSlug);
@@ -277,8 +292,9 @@ Deno.serve(async (request: Request) => {
       if (trailSlug && mountainSlug && (data?.length ?? 0) === 0) return json({ error: "TRAIL_NOT_FOUND" }, 404);
       const hikingTicketBookingEnabled = featureFlags.hiking_ticket_booking_enabled === true;
       const rows = (data ?? []).map((trail: Record<string, unknown>) => {
-        const route = parsePublicRoute(trail.route_geojson);
-        const routeAvailable = route.segments.length > 0 && !route.tooMany;
+        const routeApproved = isRouteReviewApproved(trail.route_review_status);
+        const route = routeApproved ? parsePublicRoute(trail.route_geojson) : { segments: [], pointCount: 0, tooMany: false };
+        const routeAvailable = routeApproved && route.segments.length > 0 && !route.tooMany;
         return {
           ...trail,
           official_booking_url: hikingTicketBookingEnabled ? trail.official_booking_url : null,
@@ -286,8 +302,10 @@ Deno.serve(async (request: Request) => {
             routeGeoJson: routeAvailable,
             gpxDownload: routeAvailable,
             offlineGps: routeAvailable,
-            status: routeAvailable ? "available" : "not_available",
-            message: routeAvailable ? null : "Data jalur/GPX belum tersedia.",
+            status: routeAvailable ? "available" : routeApproved ? "not_available" : "pending_review",
+            message: routeAvailable ? null : routeApproved
+              ? "Data jalur/GPX belum tersedia."
+              : "Rute sedang diverifikasi dan belum tersedia untuk navigasi.",
             gpxResource: routeAvailable ? {
               resource: "route-download",
               mountain_slug: trail.mountain_slug,
@@ -311,10 +329,19 @@ Deno.serve(async (request: Request) => {
         return json({ error: "ROUTE_QUERY_REQUIRED", message: "Gunakan mountain_slug dan trail_slug." }, 400);
       }
       const { data: trail, error: trailError } = await supabase.from("v_public_hiking_trails")
-        .select("trail_id,slug,name,mountain_slug,mountain_name,route_geojson,verified_at,route_source_reference_url")
+        .select("trail_id,slug,name,mountain_slug,mountain_name,regency,route_review_status,route_geojson,verified_at,route_source_reference_url")
+        .eq("regency", PUBLIC_REGENCY)
         .eq("mountain_slug", mountainSlug).eq("slug", trailSlug).maybeSingle();
       if (trailError) throw new Error("CATALOG_QUERY_FAILED");
-      if (!trail) return json({ error: "TRAIL_NOT_FOUND", message: "Data jalur belum tersedia." }, 404);
+      if (!trail || !isGarutRegency(trail.regency)) {
+        return json({ error: "TRAIL_NOT_FOUND", message: "Data jalur belum tersedia." }, 404);
+      }
+      if (!isRouteReviewApproved(trail.route_review_status)) {
+        return json({
+          error: "ROUTE_NOT_APPROVED",
+          message: "File navigasi belum tersedia karena rute belum lolos verifikasi lapangan dan konfirmasi pengelola.",
+        }, 409);
+      }
       const route = parsePublicRoute(trail.route_geojson);
       if (route.tooMany) return json({ error: "ROUTE_TOO_COMPLEX", message: "Rute terlalu besar untuk diunduh dengan aman." }, 413);
       if (!route.segments.length || route.pointCount < 2) {
@@ -349,9 +376,15 @@ Deno.serve(async (request: Request) => {
     if (resource === "checkpoints") {
       if (!trailSlug || !mountainSlug) return json({ error: "TRAIL_CONTEXT_REQUIRED", message: "Gunakan mountain_slug dan trail_slug." }, 400);
       const { data: trail, error: trailError } = await supabase.from("v_public_hiking_trails")
-        .select("trail_id").eq("mountain_slug", mountainSlug).eq("slug", trailSlug).maybeSingle();
+        .select("trail_id,regency,route_review_status")
+        .eq("regency", PUBLIC_REGENCY)
+        .eq("mountain_slug", mountainSlug).eq("slug", trailSlug).maybeSingle();
       if (trailError) throw new Error("CATALOG_QUERY_FAILED");
-      if (!trail) return json({ error: "TRAIL_NOT_FOUND" }, 404);
+      if (!trail || !isGarutRegency(trail.regency)) return json({ error: "TRAIL_NOT_FOUND" }, 404);
+      if (!isRouteReviewApproved(trail.route_review_status)) {
+        return json({ resource, items: [], pagination: { limit, offset, total: 0, hasMore: false },
+          message: "Checkpoint belum ditampilkan sebelum rute disetujui." });
+      }
       const { data, error, count } = await supabase.from("v_public_hiking_checkpoints")
         .select("*", { count: "exact" }).eq("trail_id", trail.trail_id).order("sequence_number").range(offset, offset + limit - 1);
       if (error) throw new Error("CATALOG_QUERY_FAILED");
@@ -439,9 +472,15 @@ Deno.serve(async (request: Request) => {
         return json({ error: "AVAILABILITY_QUERY_REQUIRED", message: "Gunakan mountain_slug, trail_slug, dan date=YYYY-MM-DD." }, 400);
       }
       const { data: trail, error: trailError } = await supabase.from("v_public_hiking_trails")
-        .select("trail_id").eq("mountain_slug", mountainSlug).eq("slug", trailSlug).maybeSingle();
+        .select("trail_id,regency,route_review_status")
+        .eq("regency", PUBLIC_REGENCY)
+        .eq("mountain_slug", mountainSlug).eq("slug", trailSlug).maybeSingle();
       if (trailError) throw new Error("CATALOG_QUERY_FAILED");
-      if (!trail) return json({ error: "TRAIL_NOT_FOUND" }, 404);
+      if (!trail || !isGarutRegency(trail.regency)) return json({ error: "TRAIL_NOT_FOUND" }, 404);
+      if (!isRouteReviewApproved(trail.route_review_status)) {
+        return json({ resource, item: null, status: "unavailable_or_not_verified",
+          warning: "Kuota belum tersedia untuk jalur yang belum disetujui." });
+      }
       const { data, error } = await supabase.from("v_public_hiking_availability")
         .select("*").eq("trail_id", trail.trail_id).eq("hiking_date", date).maybeSingle();
       if (error) throw new Error("AVAILABILITY_QUERY_FAILED");

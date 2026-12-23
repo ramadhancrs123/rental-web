@@ -6,13 +6,15 @@ import SiteFooter from "@/components/site-footer"
 
 export default function SiteLayoutShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
+  const isCustomerAccount = pathname === "/akun" || pathname.startsWith("/akun/")
   const isCustomerPortal = pathname === "/booking/portal"
+  const hideSiteChrome = isCustomerAccount || isCustomerPortal
 
   return (
     <>
-      {!isCustomerPortal ? <SiteHeader /> : null}
-      <main>{children}</main>
-      {!isCustomerPortal ? <SiteFooter /> : null}
+      {!hideSiteChrome ? <SiteHeader /> : null}
+      {isCustomerAccount ? children : <main>{children}</main>}
+      {!hideSiteChrome ? <SiteFooter /> : null}
     </>
   )
 }

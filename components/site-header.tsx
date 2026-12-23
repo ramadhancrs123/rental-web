@@ -3,11 +3,12 @@
 import { useState, useEffect, useCallback } from "react"
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetClose } from "@/components/ui/sheet"
 import { cn } from "@/lib/utils"
-import { Menu, X, ArrowUpRight } from "lucide-react"
+import { Menu, X, ArrowUpRight, UserRound } from "lucide-react"
 import Image from "next/image"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import ThemeToggle from "@/components/theme-toggle"
+import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 
 const NAV_ITEMS = [
   { title: "Beranda", href: "/" },
@@ -21,6 +22,7 @@ const NAV_ITEMS = [
 export default function SiteHeader() {
   const [sticky, setSticky] = useState(false)
   const [isOpen, setIsOpen] = useState(false)
+  const [isSignedIn, setIsSignedIn] = useState(false)
   const pathname = usePathname()
   const handleScroll = useCallback(() => setSticky(window.scrollY >= 24), [])
 
@@ -32,6 +34,28 @@ export default function SiteHeader() {
       window.removeEventListener("scroll", handleScroll)
     }
   }, [handleScroll])
+
+  useEffect(() => {
+    const supabase = createSupabaseBrowserClient()
+    let mounted = true
+
+    void supabase.auth.getUser().then(({ data }) => {
+      if (mounted) setIsSignedIn(Boolean(data.user))
+    })
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setIsSignedIn(Boolean(session?.user))
+    })
+
+    return () => {
+      mounted = false
+      authListener.subscription.unsubscribe()
+    }
+  }, [])
+
+  const accountHref = isSignedIn ? "/akun/dashboard" : "/akun"
+  const accountLabel = isSignedIn ? "Akun Saya" : "Masuk"
+  const sidebarAccountLabel = isSignedIn ? "Akun Saya" : "Login"
 
   const isNavItemActive = (href: string) => {
     if (href.includes("#")) return false
@@ -75,6 +99,14 @@ export default function SiteHeader() {
 
         <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
           <ThemeToggle className="hidden size-9 rounded-full border-border/60 bg-card/80 shadow-sm transition hover:rotate-6 lg:flex" />
+          <Link
+            href={accountHref}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-border/70 bg-card/80 px-2.5 text-[10px] font-semibold text-foreground shadow-sm transition hover:border-primary/50 hover:text-primary sm:h-10 sm:gap-2 sm:px-3 sm:text-[11px]"
+            aria-label={accountLabel}
+          >
+            <UserRound className="size-4" />
+            <span className="hidden min-[420px]:inline">{accountLabel}</span>
+          </Link>
           <Link href="/katalog" className="hidden h-10 items-center justify-center gap-1.5 rounded-full bg-primary px-4 text-[11px] font-semibold text-primary-foreground transition hover:-translate-y-0.5 hover:opacity-90 sm:inline-flex">
             Smart Booking <ArrowUpRight className="size-3.5" />
           </Link>
@@ -114,13 +146,21 @@ export default function SiteHeader() {
                       </Link>
                     ))}
                   </nav>
-                  <div className="mt-auto space-y-4 border-t border-border/60 pt-5">
+                  <div className="mt-auto flex flex-col gap-4 border-t border-border/60 pt-5">
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-muted-foreground">Suasana tampilan</span>
                       <ThemeToggle className="size-10 rounded-full border-border/60 bg-background" />
                     </div>
-                    <Link href="/katalog" onClick={() => setIsOpen(false)} className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-primary text-sm font-semibold text-primary-foreground transition hover:opacity-90">
+                    <Link href="/katalog" onClick={() => setIsOpen(false)} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full border border-border bg-card text-sm font-semibold text-foreground transition hover:border-primary/40 hover:text-primary">
                       Akasha Smart Booking <ArrowUpRight className="size-4" />
+                    </Link>
+                    <Link
+                      href={accountHref}
+                      onClick={() => setIsOpen(false)}
+                      className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition hover:brightness-95"
+                    >
+                      <UserRound className="size-4" />
+                      {sidebarAccountLabel}
                     </Link>
                   </div>
                 </div>

@@ -277,10 +277,10 @@ Deno.serve(async (request: Request) => {
     let targetMountainId: string | null = null;
     if (mountainSlug) {
       const { data, error } = await supabase
-        .from("hiking_mountains")
-        .select("mountain_id,slug,publication_status")
+        .from("v_public_hiking_mountains")
+        .select("mountain_id,slug,regency")
+        .eq("regency", "Garut")
         .eq("slug", mountainSlug)
-        .eq("publication_status", "published")
         .maybeSingle();
       if (error) throw new Error("DESTINATION_LOOKUP_FAILED");
       if (!data) return json({ error: "DESTINATION_NOT_FOUND" }, 404);
@@ -289,18 +289,19 @@ Deno.serve(async (request: Request) => {
       targetKind = "mountain";
     } else {
       const { data, error } = await supabase
-        .from("hiking_trails")
-        .select("trail_id,mountain_id,slug,publication_status")
+        .from("v_public_hiking_trails")
+        .select("trail_id,mountain_id,slug,regency,route_review_status")
+        .eq("regency", "Garut")
+        .eq("route_review_status", "approved")
         .eq("slug", trailSlug)
-        .eq("publication_status", "published")
         .maybeSingle();
       if (error) throw new Error("TRAIL_LOOKUP_FAILED");
       if (!data) return json({ error: "TRAIL_NOT_FOUND" }, 404);
       const { data: mountain, error: mountainError } = await supabase
-        .from("hiking_mountains")
+        .from("v_public_hiking_mountains")
         .select("mountain_id")
+        .eq("regency", "Garut")
         .eq("mountain_id", data.mountain_id)
-        .eq("publication_status", "published")
         .maybeSingle();
       if (mountainError) throw new Error("DESTINATION_LOOKUP_FAILED");
       if (!mountain) return json({ error: "DESTINATION_NOT_FOUND" }, 404);
@@ -359,6 +360,7 @@ Deno.serve(async (request: Request) => {
       .select("weather_area_id,adm4_code,village_name,district_name,regency_name,province_name,latitude,longitude,is_active,reference_elevation_m,reference_elevation_quality_status,reference_elevation_source_id,reference_elevation_source_url,reference_elevation_verified_at,reference_elevation_evidence")
       .eq("weather_area_id", mapping.weather_area_id)
       .eq("is_active", true)
+      .eq("regency_name", "Garut")
       .maybeSingle();
     if (areaError) throw new Error("WEATHER_AREA_LOOKUP_FAILED");
     if (!area) return json({ error: "WEATHER_AREA_INACTIVE" }, 409);

@@ -10,13 +10,15 @@
     "lint": "eslint",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit",
-    "test:booking": "node --experimental-strip-types --test tests/akasha-smart-booking/*.test.mjs"
+    "test:booking": "node --experimental-strip-types --test tests/akasha-smart-booking/*.test.mjs",
+    "test:customer-account": "node --experimental-strip-types --test tests/customer-account/*.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.1",
     "@iconify/react": "^6.0.2",
     "@maptoolkit/maplibre-logo-control": "1.1.2",
     "@next/third-parties": "16.1.7",
+    "@supabase/ssr": "0.12.7",
     "@supabase/supabase-js": "^2.118.0",
     "@vercel/analytics": "^2.0.1",
     "class-variance-authority": "^0.7.1",

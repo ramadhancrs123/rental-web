@@ -72,6 +72,7 @@ export type CatalogPackageComponent = {
   variantName: string | null
   quantity: number
   note: string | null
+  imageUrl: string | null
 }
 
 export type CatalogPackage = {
@@ -174,10 +175,16 @@ type PublicPackagePromo = {
 
 type PublicPackageComponent = {
   paket_sewa_id: string
+  barang_id: string | null
+  varian_barang_id: string | null
   jumlah: string | number
   catatan: string | null
   barang: { nama: string } | null
-  varian: { nama: string } | null
+  varian: {
+    nama: string
+    barang_id: string
+    barang: { nama: string } | null
+  } | null
 }
 
 type PublicMedia = {
@@ -456,7 +463,7 @@ async function loadPublicPackages(): Promise<CatalogPackage[]> {
       .in("paket_sewa_id", packageIds),
     sb
       .from("komponen_paket")
-      .select("paket_sewa_id,jumlah,catatan,barang:barang!komponen_barang_tenant_fk(nama),varian:varian_barang!komponen_varian_tenant_fk(nama)")
+      .select("paket_sewa_id,barang_id,varian_barang_id,jumlah,catatan,barang:barang!komponen_barang_tenant_fk(nama),varian:varian_barang!komponen_varian_tenant_fk(nama,barang_id,barang:barang!varian_barang_barang_id_fkey(nama))")
       .in("paket_sewa_id", packageIds)
       .order("created_at", { ascending: true }),
   ])
@@ -476,14 +483,69 @@ async function loadPublicPackages(): Promise<CatalogPackage[]> {
   const tariffs = (tariffRes.data ?? []) as PublicTariff[]
   const promos = (promoRes.data ?? []) as PublicPackagePromo[]
   const packageComponents = (componentsRes.data ?? []) as unknown as PublicPackageComponent[]
+
+  const componentProductIds = [...new Set(packageComponents
+    .map((component) => component.barang_id ?? component.varian?.barang_id)
+    .filter((id): id is string => Boolean(id)))]
+  const componentVariantIds = [...new Set(packageComponents
+    .map((component) => component.varian_barang_id)
+    .filter((id): id is string => Boolean(id)))]
+
+  const [componentMediaRes, componentVariantMediaRes] = await Promise.all([
+    componentProductIds.length
+      ? sb
+          .from("v_public_barang_media")
+          .select("barang_id,storage_bucket,storage_path,media_type,urutan,is_cover")
+          .in("barang_id", componentProductIds)
+          .order("is_cover", { ascending: false })
+          .order("urutan", { ascending: true })
+      : Promise.resolve({ data: [] as PublicMedia[], error: null }),
+    componentVariantIds.length
+      ? sb
+          .from("varian_barang_media")
+          .select("varian_barang_id,storage_bucket,storage_path,media_type,urutan,is_cover")
+          .in("varian_barang_id", componentVariantIds)
+          .eq("storage_bucket", PUBLIC_MEDIA_BUCKET)
+          .eq("status", "valid")
+          .like("media_type", "image/%")
+          .order("is_cover", { ascending: false })
+          .order("urutan", { ascending: true })
+      : Promise.resolve({ data: [] as PublicMedia[], error: null }),
+  ])
+
+  if (componentMediaRes.error) throw componentMediaRes.error
+  if (componentVariantMediaRes.error) throw componentVariantMediaRes.error
+
+  const componentMediaByProduct = new Map<string, PublicMedia>()
+  for (const media of (componentMediaRes.data ?? []) as PublicMedia[]) {
+    if (media.barang_id && !componentMediaByProduct.has(media.barang_id)) {
+      componentMediaByProduct.set(media.barang_id, media)
+    }
+  }
+
+  const componentMediaByVariant = new Map<string, PublicMedia>()
+  for (const media of (componentVariantMediaRes.data ?? []) as PublicMedia[]) {
+    if (media.varian_barang_id && !componentMediaByVariant.has(media.varian_barang_id)) {
+      componentMediaByVariant.set(media.varian_barang_id, media)
+    }
+  }
+
   const componentsByPackage = new Map<string, CatalogPackageComponent[]>()
   for (const component of packageComponents) {
     const components = componentsByPackage.get(component.paket_sewa_id) ?? []
+    const productId = component.barang_id ?? component.varian?.barang_id
+    const imageUrl = getPublicMediaUrl(component.varian_barang_id
+      ? componentMediaByVariant.get(component.varian_barang_id)
+      : undefined) ?? getPublicMediaUrl(productId
+      ? componentMediaByProduct.get(productId)
+      : undefined)
+
     components.push({
-      name: component.barang?.nama ?? "Perlengkapan",
+      name: component.barang?.nama ?? component.varian?.barang?.nama ?? "Perlengkapan",
       variantName: component.varian?.nama ?? null,
       quantity: toNumber(component.jumlah),
       note: component.catatan,
+      imageUrl,
     })
     componentsByPackage.set(component.paket_sewa_id, components)
   }
@@ -535,7 +597,7 @@ const getCachedCatalogBase = unstable_cache(
 
 const getCachedPublicPackages = unstable_cache(
   loadPublicPackages,
-  ["public-catalog-packages-v4", USAHA_SLUG],
+  ["public-catalog-packages-v5", USAHA_SLUG],
   CACHE_OPTIONS,
 )
 
